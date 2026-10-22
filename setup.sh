@@ -17,7 +17,8 @@
 #    2. Configures ~/.bashrc with npm PATH and Hebrew locale
 #    3. Ensures ~/.bash_profile sources ~/.bashrc (for login shells)
 #    4. Creates ~/.minttyrc with Hebrew RTL / BiDi settings
-#    5. Creates desktop shortcuts (Claude Code + Git Bash)
+#    5. Installs Git safety hooks (auto-checkpoint, branch protection, etc.)
+#    6. Creates desktop shortcuts (Claude Code + Git Bash)
 #
 #  Tested on: Git for Windows 2.40+, Windows 10/11, Node 18+
 ###############################################################################
@@ -261,7 +262,168 @@ MINTTY_EOF
 ok "Created .minttyrc with Hebrew RTL + BiDi settings"
 
 ###############################################################################
-# Step 5: Project directory for shortcuts
+# Step 5: Install Git Safety Hooks
+# Protects your code when using Claude Code (especially in bypass mode):
+#   - Auto-checkpoint: commits after every Claude turn
+#   - Branch protection: blocks edits on main/master
+#   - Destructive blocker: blocks force-push, hard-reset, git clean
+###############################################################################
+
+echo ""
+echo "--- Installing Git safety hooks ---"
+
+HOOKS_SRC="$SCRIPT_DIR/hooks"
+HOOKS_DEST="$HOME/.claude/hooks"
+
+mkdir -p "$HOOKS_DEST"
+
+if [ -d "$HOOKS_SRC" ]; then
+    # Copy hook scripts (don't overwrite if user customized them)
+    for hook_file in git-checkpoint.sh protect-main-branch.sh block-destructive.sh; do
+        if [ -f "$HOOKS_SRC/$hook_file" ]; then
+            if [ -f "$HOOKS_DEST/$hook_file" ]; then
+                ok "$hook_file already exists (skipped, keeping your version)"
+            else
+                cp "$HOOKS_SRC/$hook_file" "$HOOKS_DEST/$hook_file"
+                ok "Installed $hook_file"
+            fi
+        fi
+    done
+else
+    warn "hooks/ directory not found next to setup.sh - skipping hook installation"
+fi
+
+# Configure ~/.claude/settings.json with hooks and deny list
+SETTINGS_FILE="$HOME/.claude/settings.json"
+
+if [ -f "$SETTINGS_FILE" ]; then
+    # Merge hooks into existing settings using Node.js
+    node -e "
+const fs = require('fs');
+const path = '$SETTINGS_FILE';
+let settings = {};
+try { settings = JSON.parse(fs.readFileSync(path, 'utf8')); } catch(e) {}
+
+// Ensure permissions structure
+if (!settings.permissions) settings.permissions = {};
+if (!settings.permissions.deny) settings.permissions.deny = [];
+
+// Add deny rules (skip duplicates)
+const denyRules = [
+    'Bash(git push --force*)',
+    'Bash(git push -f *)',
+    'Bash(git reset --hard*)',
+    'Bash(git clean -f*)',
+    'Bash(git clean -fd*)',
+    'Bash(git clean -fx*)'
+];
+for (const rule of denyRules) {
+    if (!settings.permissions.deny.includes(rule)) {
+        settings.permissions.deny.push(rule);
+    }
+}
+
+// Ensure hooks structure
+if (!settings.hooks) settings.hooks = {};
+
+// Add PreToolUse hooks (check if already present)
+if (!settings.hooks.PreToolUse) settings.hooks.PreToolUse = [];
+const preHooks = settings.hooks.PreToolUse;
+
+const hasMainBranch = preHooks.some(h => h.hooks && h.hooks.some(hh => hh.command && hh.command.includes('protect-main-branch')));
+if (!hasMainBranch) {
+    preHooks.push({
+        matcher: 'Edit|MultiEdit|Write',
+        hooks: [{ type: 'command', command: 'bash ~/.claude/hooks/protect-main-branch.sh' }]
+    });
+}
+
+const hasDestructive = preHooks.some(h => h.hooks && h.hooks.some(hh => hh.command && hh.command.includes('block-destructive')));
+if (!hasDestructive) {
+    preHooks.push({
+        matcher: 'Bash',
+        hooks: [{ type: 'command', command: 'bash ~/.claude/hooks/block-destructive.sh' }]
+    });
+}
+
+// Add Stop hook
+if (!settings.hooks.Stop) settings.hooks.Stop = [];
+const stopHooks = settings.hooks.Stop;
+const hasCheckpoint = stopHooks.some(h => h.hooks && h.hooks.some(hh => hh.command && hh.command.includes('git-checkpoint')));
+if (!hasCheckpoint) {
+    stopHooks.push({
+        hooks: [{ type: 'command', command: 'bash ~/.claude/hooks/git-checkpoint.sh' }]
+    });
+}
+
+fs.writeFileSync(path, JSON.stringify(settings, null, 2) + '\n');
+" 2>/dev/null
+
+    if [ $? -eq 0 ]; then
+        ok "Merged hooks into existing settings.json"
+    else
+        warn "Could not merge settings.json automatically"
+        warn "See README for manual configuration"
+    fi
+else
+    # Create new settings.json
+    cat > "$SETTINGS_FILE" << 'SETTINGS_EOF'
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean -f*)",
+      "Bash(git clean -fd*)",
+      "Bash(git clean -fx*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/protect-main-branch.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/block-destructive.sh"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/git-checkpoint.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+SETTINGS_EOF
+    ok "Created settings.json with Git safety hooks"
+fi
+
+echo ""
+echo "  Git safety hooks installed:"
+echo "    - Auto-checkpoint: saves after every Claude turn"
+echo "    - Branch protection: blocks edits on main/master"
+echo "    - Destructive blocker: blocks force-push, hard-reset, clean"
+
+###############################################################################
+# Step 6: Project directory for shortcuts
 ###############################################################################
 
 echo ""
@@ -290,7 +452,7 @@ else
 fi
 
 ###############################################################################
-# Step 6: Create desktop shortcuts
+# Step 7: Create desktop shortcuts
 # Strategy: write a clean .ps1 file, run it, delete it.
 # This avoids bash-inside-PowerShell escaping issues.
 ###############################################################################
@@ -385,7 +547,7 @@ PSEOF
 fi
 
 ###############################################################################
-# Step 7: Verification
+# Step 8: Verification
 ###############################################################################
 
 echo ""
@@ -418,13 +580,19 @@ echo "  Setup complete!"
 echo "==========================================="
 echo ""
 echo "  Files configured:"
-echo "    ~/.bashrc        npm PATH + Hebrew locale"
-echo "    ~/.bash_profile  sources .bashrc for login shells"
-echo "    ~/.minttyrc      Hebrew RTL + BiDi + UTF-8"
+echo "    ~/.bashrc           npm PATH + Hebrew locale"
+echo "    ~/.bash_profile     sources .bashrc for login shells"
+echo "    ~/.minttyrc          Hebrew RTL + BiDi + UTF-8"
+echo "    ~/.claude/settings.json  Git safety hooks + deny list"
+echo ""
+echo "  Git safety hooks (active on ALL projects):"
+echo "    Auto-checkpoint     Commits after every Claude turn"
+echo "    Branch protection   Blocks edits on main/master"
+echo "    Destructive blocker Blocks force-push, hard-reset, clean"
 echo ""
 echo "  Desktop shortcuts:"
 echo "    Claude Code (Hebrew)         Opens Claude in $BASH_PROJECT_DIR"
-echo "    Claude Code (No Permissions) Opens Claude without permission prompts"
+echo "    Claude Code (No Permissions) Opens Claude with bypass (protected by hooks)"
 echo "    Git Bash Hebrew              Opens Git Bash with Hebrew support"
 echo ""
 echo "  Next steps:"

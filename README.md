@@ -8,7 +8,7 @@ CMD and PowerShell don't support BiDi text rendering. Hebrew appears reversed an
 
 ## The Solution
 
-**Git Bash (mintty)** supports BiDi natively. This script configures it for Hebrew RTL in one command.
+**Git Bash (mintty)** supports BiDi natively. This script configures it for Hebrew RTL in one command — including Git safety hooks that protect your code when using bypass mode.
 
 ## Prerequisites
 
@@ -41,9 +41,64 @@ bash setup.sh
 | `~/.bashrc` | Adds `$APPDATA/npm` to PATH so Git Bash finds `claude`. Sets Hebrew locale. |
 | `~/.bash_profile` | Sources `.bashrc` for login shells. Without this, shortcuts can't find `claude`. |
 | `~/.minttyrc` | Enables BiDi rendering, sets `he_IL` locale, UTF-8 charset. |
-| Desktop shortcuts | "Claude Code (Hebrew)" launches Claude. "Claude Code (No Permissions)" launches without permission prompts. "Git Bash Hebrew" opens a shell. |
+| `~/.claude/settings.json` | Git safety hooks + deny list for dangerous commands. |
+| `~/.claude/hooks/*.sh` | Hook scripts for auto-checkpoint, branch protection, destructive blocking. |
+| Desktop shortcuts | "Claude Code (Hebrew)" launches Claude. "Claude Code (No Permissions)" launches with bypass + hooks. "Git Bash Hebrew" opens a shell. |
 
-All existing files are backed up before any changes.
+All existing files are backed up before any changes. Settings are merged, not overwritten.
+
+## Git Safety Hooks
+
+The setup installs three protection hooks that apply to **all projects**:
+
+### Auto-Checkpoint (Stop hook)
+
+After every Claude turn, if there are uncommitted changes, a checkpoint commit is created automatically:
+
+```
+checkpoint: auto-save [feature/my-branch] 2025-06-15 14:30:22
+```
+
+You always have a rollback point. To undo Claude's last change: `git revert HEAD`.
+
+### Branch Protection (PreToolUse hook)
+
+Claude is blocked from editing files when on `main` or `master` branch:
+
+```
+Cannot edit files on main/master branch.
+Create a feature branch first with: git checkout -b feature/your-feature-name
+```
+
+### Destructive Command Blocker (PreToolUse hook)
+
+Blocks commands that cause irreversible data loss:
+
+| Blocked Command | Why |
+|---|---|
+| `git push --force` | Destroys remote history |
+| `git reset --hard` | Destroys uncommitted changes |
+| `git clean -f` | Permanently deletes untracked files |
+| `rm -rf /` / `rm -rf ~` | Deletes root or home directory |
+
+### Deny List (settings.json)
+
+These commands are also blocked at the permissions level:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean -f*)",
+      "Bash(git clean -fd*)",
+      "Bash(git clean -fx*)"
+    ]
+  }
+}
+```
 
 ## What Gets Configured
 
@@ -83,7 +138,11 @@ If you prefer to set things up manually instead of running the script:
    Term=xterm-256color
    ```
 
-4. Open Git Bash and run `claude`.
+4. Copy the `hooks/` directory to `~/.claude/hooks/`
+
+5. Add the hooks configuration to `~/.claude/settings.json` (see Git Safety Hooks section above)
+
+6. Open Git Bash and run `claude`.
 
 ## Why mintty?
 
@@ -103,10 +162,10 @@ The script creates three shortcuts:
 | Shortcut | Description |
 |----------|-------------|
 | **Claude Code (Hebrew)** | Launches Claude Code with Hebrew RTL support. Prompts for permissions as usual. |
-| **Claude Code (No Permissions)** | Launches Claude Code with `--dangerously-skip-permissions`. No permission prompts — Claude executes all tool calls automatically. Use with caution. |
+| **Claude Code (No Permissions)** | Launches Claude Code with `--dangerously-skip-permissions`. Protected by Git safety hooks — auto-checkpoint, branch protection, and destructive command blocking. |
 | **Git Bash Hebrew** | Opens a Git Bash terminal with Hebrew RTL support (no Claude). |
 
-> **Warning:** The "No Permissions" shortcut uses `--dangerously-skip-permissions` which skips all confirmation prompts. Only use this in trusted environments where you understand the risks.
+> **Note:** The "No Permissions" shortcut uses `--dangerously-skip-permissions` which skips all confirmation prompts. The Git safety hooks provide a safety net: auto-checkpoints after every turn, branch protection on main/master, and blocking of destructive commands. For full isolation, consider running inside a Docker container or devcontainer.
 
 ## License
 
